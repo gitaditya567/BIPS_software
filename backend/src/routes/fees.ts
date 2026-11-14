@@ -236,7 +236,8 @@ export async function getStudentFeeLedger(studentId: string) {
 // Pure ledger calculation (no DB access) so bulk reports can reuse the exact same rules.
 // `student` must include class, transportStop and user; `allPayments` = the student's APPROVED payments.
 // `monthsElapsedOverride` (1-12) evaluates dues "as of" a given academic month instead of today.
-export function computeStudentFeeLedger(student: any, feeHeads: any[], allPayments: any[], monthsElapsedOverride?: number) {
+// `opts.rawAllocation` skips the earlier-months-first pass (used only for receipt diagnostics).
+export function computeStudentFeeLedger(student: any, feeHeads: any[], allPayments: any[], monthsElapsedOverride?: number, opts?: { rawAllocation?: boolean }) {
     const payments = allPayments.filter(p => isPaymentInAcademicYear(p, student.academicYear));
 
     const structure: any = student.class?.feeStructure || {};
@@ -629,7 +630,7 @@ export function computeStudentFeeLedger(student: any, feeHeads: any[], allPaymen
     // Fee rule: a later month can never be settled while an earlier month is still unpaid.
     // Re-fill every head chronologically from April with the total amount allocated to it, so any
     // shortfall always sits in the latest months. Totals per head stay exactly the same.
-    const headNames: string[] = monthlyStatus[0]?.heads.map((h: any) => h.name) || [];
+    const headNames: string[] = opts?.rawAllocation ? [] : (monthlyStatus[0]?.heads.map((h: any) => h.name) || []);
     headNames.forEach(name => {
         let headPool = monthlyStatus.reduce((s, ms) => s + (ms.heads.find((h: any) => h.name === name)?.paid || 0), 0);
         monthlyStatus.forEach(ms => {
@@ -646,7 +647,7 @@ export function computeStudentFeeLedger(student: any, feeHeads: any[], allPaymen
     // receipt) and never move to another head. Transport without an assigned stop is excluded too:
     // its "expected" is simply what was paid.
     const canDonate = (h: any) => h.paid > 0 && h.paid < h.expected && !(h.name === 'Transport Fee' && transportMonthlyFare <= 0);
-    for (let i = 0; i < monthlyStatus.length; i++) {
+    for (let i = 0; i < (opts?.rawAllocation ? 0 : monthlyStatus.length); i++) {
         for (const h of monthlyStatus[i].heads) {
             let need = h.expected - h.paid;
             for (let j = monthlyStatus.length - 1; j > i && need > 0; j--) {
@@ -905,6 +906,32 @@ router.get('/next-receipt', async (req, res) => {
 });
 
 // Collect Fee (Submission)
+// A cash-free waiver (discount only) on months whose heads are already fully paid would only create
+// phantom credit that later shows unpaid months as paid. Returns the already-paid "Head Month" labels
+// when EVERY waived head-month is already settled, otherwise null.
+async function findWaiverOnPaidMonths(studentId: string, feeHead: string | null, amountPaid: number, discount: number): Promise<string[] | null> {
+    if (amountPaid > 0 || discount <= 0 || !feeHead || !feeHead.includes('==>')) return null;
+    const allMonths = ['April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December', 'January', 'February', 'March'];
+    const [monthsPart, itemsPart] = feeHead.split('==>');
+    const months = monthsPart.split(',').map(m => m.trim()).filter(m => allMonths.includes(m));
+    const heads = itemsPart.split('||')
+        .map(it => ({ name: it.split(':')[0].trim(), amount: parseFloat(it.split(':')[1]) || 0 }))
+        .filter(it => it.amount > 0 && !/previous due/i.test(it.name))
+        .map(it => /transport|bus/i.test(it.name) ? 'Transport Fee' : it.name);
+    if (!months.length || !heads.length) return null;
+    const ledger = await getStudentFeeLedger(studentId);
+    const labels: string[] = [];
+    for (const m of months) {
+        const ms = ledger.monthlyStatus.find((x: any) => x.month === m);
+        for (const h of heads) {
+            const hs = ms?.heads.find((x: any) => x.name.toLowerCase() === h.toLowerCase());
+            if (hs && hs.expected > 0 && hs.pending > 1) return null; // something is genuinely due
+            labels.push(`${h} ${m}`);
+        }
+    }
+    return labels;
+}
+
 router.post('/collect', async (req, res) => {
     try {
         const {
@@ -917,6 +944,11 @@ router.post('/collect', async (req, res) => {
         }
 
         const isPending = Boolean(Number(discount) > 0 && (requiresApproval === true || requiresApproval === 'true'));
+
+        const alreadyPaid = await findWaiverOnPaidMonths(studentId, feeHead, Number(amountPaid) || 0, Number(discount) || 0);
+        if (alreadyPaid) {
+            return res.status(400).json({ error: `These fees are already paid, so a discount/waiver is not needed: ${alreadyPaid.join(', ')}` });
+        }
 
         // Prevent duplicate submissions (same student, month, year, amount, and feeHead within 30 seconds)
         const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);
@@ -1018,6 +1050,13 @@ router.post('/:id/approve', async (req, res) => {
         const existing = await prisma.feePayment.findUnique({ where: { id } });
         if (!existing) {
             return res.status(404).json({ error: 'Fee payment not found' });
+        }
+
+        if (existing.status !== 'APPROVED') {
+            const alreadyPaid = await findWaiverOnPaidMonths(existing.studentId, existing.feeHead, existing.amountPaid || 0, existing.discount || 0);
+            if (alreadyPaid) {
+                return res.status(400).json({ error: `These fees are already paid, so this discount/waiver should be rejected: ${alreadyPaid.join(', ')}` });
+            }
         }
 
         let receiptNo = existing.receiptNo;

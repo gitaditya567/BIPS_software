@@ -1180,8 +1180,13 @@ router.get('/dashboard/revenue', async (req, res) => {
         let schoolRteExpected = 0;
         let schoolThirdChildExpected = 0;
 
-        const classWiseMatrix = classes.map(cls => {
-            const classStudents = students.filter(s => s.classId === cls.id);
+        const knownClassIds = new Set(classes.map(c => c.id));
+        const UNASSIGNED = '__no_class__';
+        const classList = [...classes, { id: UNASSIGNED, name: 'No Class Assigned', feeStructure: {} } as any];
+        const classWiseMatrix = classList.map(cls => {
+            const classStudents = cls.id === UNASSIGNED
+                ? students.filter(s => !s.classId || !knownClassIds.has(s.classId))
+                : students.filter(s => s.classId === cls.id);
             const classFeeStructure = cls.feeStructure ? (cls.feeStructure as any) : {};
 
             let yearlyProjected = 0;
@@ -1224,12 +1229,11 @@ router.get('/dashboard/revenue', async (req, res) => {
                     if (amount <= 0) return;
 
                     const isMonthly = activeHead.type === 'Monthly';
-                    if (headNameLower.includes('rte students fees')) {
-                        rteExpected += amount;
-                        studentOneTimeProj += amount;
-                    } else if (headNameLower.includes('third child one time fees')) {
-                        thirdChildExpected += amount;
-                        studentOneTimeProj += amount;
+                    // "RTE STUDENTS FEES" (= Fee Card + Annual + Exam) and "third child one time fees"
+                    // (= Computer Fee x 12) are only summary totals in the fee structure; the real heads
+                    // are already counted, so adding these would double count the expected revenue.
+                    if (isRteHead || isThirdChildHead) {
+                        return;
                     } else if (isMonthly) {
                         studentMonthlyProj += amount * 12;
                         studentMonthlyFeeAmount += amount;
@@ -1342,7 +1346,8 @@ router.get('/dashboard/revenue', async (req, res) => {
                     discount: schoolConcessions
                 }
             },
-            classMatrix: classWiseMatrix
+            // Classes with no active students add nothing but clutter to the dashboard table
+            classMatrix: classWiseMatrix.filter(c => c.totalStudents > 0)
         };
         setCache(revenueCacheKey, revenueResult, 90_000);
         res.json(revenueResult);

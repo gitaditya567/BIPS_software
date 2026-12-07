@@ -3,6 +3,7 @@ import { Role } from '@prisma/client';
 import prisma from '../lib/prisma';
 import bcrypt from 'bcrypt';
 import { getExpectedFeeAmount } from '../lib/feeUtils';
+import { computeStudentFeeLedger } from './fees';
 
 const router = express.Router();
 
@@ -1112,28 +1113,7 @@ router.get('/dashboard/revenue', async (req, res) => {
                         ]
                     } : {})
                 },
-                select: {
-                    id: true,
-                    admissionNo: true,
-                    isRT: true,
-                    isThirdChild: true,
-                    classId: true,
-                    transportStopId: true,
-                    previousSessionDue: true,
-                    class: {
-                        select: {
-                            id: true,
-                            name: true,
-                            feeStructure: true
-                        }
-                    },
-                    transportStop: {
-                        select: {
-                            id: true,
-                            busFare: true
-                        }
-                    }
-                }
+                include: { class: true, transportStop: true }
             }),
             prisma.class.findMany(),
             prisma.feeHead.findMany(),
@@ -1163,6 +1143,12 @@ router.get('/dashboard/revenue', async (req, res) => {
             (s as any).fees = paymentsByStudent[s.id] || [];
         });
 
+        // All approved payments per student for the shared ledger engine (it applies its own session filter)
+        const allPaymentsByStudent: Record<string, typeof allSessionPayments> = {};
+        allSessionPayments.forEach(p => {
+            (allPaymentsByStudent[p.studentId] = allPaymentsByStudent[p.studentId] || []).push(p);
+        });
+
         // Calculate elapsed months for current session dues
         const currentDate = new Date();
         const currentMonth = currentDate.getMonth();
@@ -1184,6 +1170,7 @@ router.get('/dashboard/revenue', async (req, res) => {
         let schoolOutstanding = 0;
         let schoolConcessions = 0; // Fixed: Was double counting by initializing with totalConcessionsSession
         let schoolDueTillNow = 0;
+        const schoolDueBreakdown = { monthly: 0, transport: 0, oneTime: 0, previousDues: 0 };
 
         let schoolTuitionExpected = 0;
         let schoolTransportExpected = 0;
@@ -1202,6 +1189,7 @@ router.get('/dashboard/revenue', async (req, res) => {
             let discountGiven = 0;
             let classOutstanding = 0;
             let classDueTillNow = 0;
+            const classDueBreakdown = { monthly: 0, transport: 0, oneTime: 0, previousDues: 0 };
 
             let tuitionExpected = 0;
             let transportExpected = 0;
@@ -1263,24 +1251,32 @@ router.get('/dashboard/revenue', async (req, res) => {
                 const totalStudentProjected = prevDue + transportProj + studentMonthlyProj + studentOneTimeProj;
                 yearlyProjected += totalStudentProjected;
 
-                // Expected up to elapsed months (Due Till Now)
-                const transportTillNow = busFare * monthsToCalculate;
-                const monthlyFeeTillNow = studentMonthlyFeeAmount * monthsToCalculate;
-                const expectedUpToNow = prevDue + transportTillNow + monthlyFeeTillNow + studentOneTimeProj;
-
-                // Calculate outstanding based on full 12 months (Total Expected) and Due Till Now
-                let totalPaidAndDiscount = 0;
                 (student as any).fees.forEach((payment: any) => {
                     collected += payment.amountPaid || 0;
                     discountGiven += payment.discount || 0;
-                    totalPaidAndDiscount += (payment.amountPaid || 0) + (payment.discount || 0);
                 });
 
-                const studentOutstanding = Math.max(0, totalStudentProjected - totalPaidAndDiscount);
-                classOutstanding += studentOutstanding;
-
-                const studentDueTillNow = Math.max(0, expectedUpToNow - totalPaidAndDiscount);
-                classDueTillNow += studentDueTillNow;
+                // Dues come from the same ledger engine as the student fee page and the Due Fees /
+                // Transport Dues reports, so the dashboard always matches those screens.
+                const ledger = computeStudentFeeLedger(student, feeHeads, allPaymentsByStudent[student.id] || []);
+                const sm = ledger.summary;
+                let monthlyDue = 0;
+                let transportDue = 0;
+                let futureMonthsDue = 0;
+                ledger.monthlyStatus.forEach((ms: any) => {
+                    ms.heads.forEach((h: any) => {
+                        if (!ms.isElapsed) futureMonthsDue += h.pending;
+                        else if (h.name === 'Transport Fee') transportDue += h.pending;
+                        else monthlyDue += h.pending;
+                    });
+                });
+                classDueBreakdown.monthly += monthlyDue;
+                classDueBreakdown.transport += transportDue;
+                classDueBreakdown.oneTime += sm.oneTimePending;
+                classDueBreakdown.previousDues += sm.previousDuesPending;
+                classDueTillNow += sm.netOutstanding;
+                // Full-session remaining = due till now + fees of the months still to come
+                classOutstanding += sm.netOutstanding + futureMonthsDue;
             });
 
             const outstanding = classOutstanding;
@@ -1291,6 +1287,10 @@ router.get('/dashboard/revenue', async (req, res) => {
             schoolConcessions += discountGiven;
             schoolOutstanding += outstanding;
             schoolDueTillNow += dueTillNow;
+            schoolDueBreakdown.monthly += classDueBreakdown.monthly;
+            schoolDueBreakdown.transport += classDueBreakdown.transport;
+            schoolDueBreakdown.oneTime += classDueBreakdown.oneTime;
+            schoolDueBreakdown.previousDues += classDueBreakdown.previousDues;
             schoolTuitionExpected += tuitionExpected;
             schoolTransportExpected += transportExpected;
             schoolAdmissionExpected += admissionExpected;
@@ -1308,6 +1308,7 @@ router.get('/dashboard/revenue', async (req, res) => {
                 outstanding,
                 discountGiven,
                 dueTillNow,
+                dueBreakdown: classDueBreakdown,
                 breakdown: {
                     tuition: tuitionExpected,
                     transport: transportExpected,
@@ -1329,6 +1330,7 @@ router.get('/dashboard/revenue', async (req, res) => {
                 totalOutstanding: schoolOutstanding,
                 totalConcessions: schoolConcessions,
                 totalDueTillNow: schoolDueTillNow,
+                dueBreakdown: schoolDueBreakdown,
                 breakdown: {
                     tuition: schoolTuitionExpected,
                     transport: schoolTransportExpected,

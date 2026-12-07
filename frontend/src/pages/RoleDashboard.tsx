@@ -219,7 +219,7 @@ const getRoleConfig = (role: string, statsData: any, revenueData?: any) => {
                     { title: 'Total Students', value: <AnimatedNumber value={revenueData?.summary?.totalStudents || statsData?.totalStudents || 0} />, icon: <GraduationCap size={22} />, color: '#4a90e2', trend: `+${statsData?.newAdmissions || 0} recent`, tooltip: 'Total number of active students currently enrolled in the selected academic session.' },
                     { title: 'Expected Revenue (Year)', value: <AnimatedNumber value={revenueData?.summary?.totalExpectedRevenue || 0} isCurrency={true} />, icon: <Wallet size={22} />, color: '#9f7aea', trend: '', tooltip: 'Total expected fee collection for the entire academic session (12 months), including tuition, transport, and one-time fees.' },
                     { title: 'Total Collected', value: <AnimatedNumber value={revenueData?.summary?.totalCollected || 0} isCurrency={true} />, icon: <Wallet size={22} />, color: '#48bb78', trend: '', tooltip: 'Total fee amount that has been successfully collected and approved in the current academic session so far.' },
-                    { title: 'Total Outstanding', value: <AnimatedNumber value={revenueData?.summary?.totalOutstanding || 0} isCurrency={true} />, icon: <AlertCircle size={22} />, color: '#e53e3e', trend: '', tooltip: 'Total pending dues for the entire academic session. Calculated as: Expected Revenue - Total Collected - Total Concessions.' },
+                    { title: 'Pending Till Date', value: <AnimatedNumber value={revenueData?.summary?.totalDueTillNow || 0} isCurrency={true} />, icon: <AlertCircle size={22} />, color: '#e53e3e', trend: '', tooltip: (() => { const b = revenueData?.summary?.dueBreakdown || {}; const f = (n: number) => '₹' + Math.round(n || 0).toLocaleString('en-IN'); return `Fees due up to the current month (same calculation as Due Fees and Transport Dues reports). Monthly ${f(b.monthly)} + Transport ${f(b.transport)} = ${f((b.monthly || 0) + (b.transport || 0))} (class-wise Due report) + One-time ${f(b.oneTime)} + Previous year ${f(b.previousDues)}. Full-year remaining (incl. months not yet due): ${f(revenueData?.summary?.totalOutstanding)}.`; })() },
                     { title: 'Concessions Given', value: <AnimatedNumber value={revenueData?.summary?.totalConcessions || 0} isCurrency={true} />, icon: <TrendingDown size={22} />, color: '#ed8936', trend: '', tooltip: 'Total amount of discounts and fee concessions given to students in the current academic session.' },
                 ],
             };
@@ -641,8 +641,8 @@ const RoleDashboard: React.FC = () => {
                 { header: 'Yearly Projected (Gross)', key: 'yearlyProjected', width: 28 },
                 { header: 'Collected (Net)', key: 'collected', width: 20 },
                 { header: 'Discounts Given', key: 'discountGiven', width: 20 },
-                { header: 'Till Month Due', key: 'dueTillNow', width: 22 },
-                { header: 'Yearly Outstanding (Pending)', key: 'currentOutstanding', width: 28 },
+                { header: 'Total Due Till Date', key: 'dueTillNow', width: 22 },
+                { header: 'Full Year Remaining', key: 'currentOutstanding', width: 28 },
                 { header: 'Collection %', key: 'collectionPercent', width: 18 }
             ];
 
@@ -845,8 +845,8 @@ const RoleDashboard: React.FC = () => {
                     'Yearly Projected\n(Gross)',
                     'Collected\n(Net)',
                     'Discounts\nGiven',
-                    'Till Month Due\n(Current Dues)',
-                    'Yearly Outstanding\n(Pending)',
+                    'Total Due\nTill Date',
+                    'Full Year\nRemaining',
                     'Collection\n%'
                 ]
             ];
@@ -1294,8 +1294,9 @@ const RoleDashboard: React.FC = () => {
                                             <th style={{ padding: '1rem 0.5rem', textAlign: 'right' }}>Yearly Projected (Gross)</th>
                                             <th style={{ padding: '1rem 0.5rem', textAlign: 'right' }}>Collected (Net)</th>
                                             <th style={{ padding: '1rem 0.5rem', textAlign: 'right' }}>Discounts Given</th>
-                                            <th style={{ padding: '1rem 0.5rem', textAlign: 'right', color: '#c53030' }} title="Dues pending for elapsed months up to current date">Till Month Due</th>
-                                            <th style={{ padding: '1rem 0.5rem', textAlign: 'right' }}>Yearly Outstanding (Pending)</th>
+                                            <th style={{ padding: '1rem 0.5rem', textAlign: 'right', color: '#c53030' }} title="Monthly fees + transport due up to the current month (same as the class-wise Due Fees + Transport Dues reports)">Monthly + Transport Due</th>
+                                            <th style={{ padding: '1rem 0.5rem', textAlign: 'right', color: '#c53030' }} title="All dues up to the current month: monthly + transport + one-time + previous year dues">Total Due Till Date</th>
+                                            <th style={{ padding: '1rem 0.5rem', textAlign: 'right' }} title="Due till date plus fees of the months still to come in this session">Full Year Remaining</th>
                                             <th style={{ padding: '1rem 0.5rem', width: '180px' }}>Collection %</th>
                                         </tr>
                                     </thead>
@@ -1333,8 +1334,11 @@ const RoleDashboard: React.FC = () => {
                                                         <td style={{ padding: '1rem 0.5rem', textAlign: 'right', color: '#dd6b20' }}>
                                                             ₹{cls.discountGiven.toLocaleString('en-IN')}
                                                         </td>
-                                                        <td style={{ padding: '1rem 0.5rem', textAlign: 'right', color: cls.dueTillNow > 0 ? '#c53030' : '#48bb78', fontWeight: '700' }} title="Pending Dues up to current month">
-                                                            ₹{(cls.dueTillNow || 0).toLocaleString('en-IN')}
+                                                        <td style={{ padding: '1rem 0.5rem', textAlign: 'right', color: '#c53030' }} title={`Monthly ₹${Math.round(cls.dueBreakdown?.monthly || 0).toLocaleString('en-IN')} + Transport ₹${Math.round(cls.dueBreakdown?.transport || 0).toLocaleString('en-IN')}`}>
+                                                            ₹{Math.round((cls.dueBreakdown?.monthly || 0) + (cls.dueBreakdown?.transport || 0)).toLocaleString('en-IN')}
+                                                        </td>
+                                                        <td style={{ padding: '1rem 0.5rem', textAlign: 'right', color: cls.dueTillNow > 0 ? '#c53030' : '#48bb78', fontWeight: '700' }} title={`Includes one-time ₹${Math.round(cls.dueBreakdown?.oneTime || 0).toLocaleString('en-IN')} + previous year ₹${Math.round(cls.dueBreakdown?.previousDues || 0).toLocaleString('en-IN')}`}>
+                                                            ₹{Math.round(cls.dueTillNow || 0).toLocaleString('en-IN')}
                                                         </td>
                                                         <td style={{ padding: '1rem 0.5rem', textAlign: 'right', color: cls.outstanding > 0 ? '#e53e3e' : '#48bb78' }}>
                                                             ₹{cls.outstanding.toLocaleString('en-IN')}
@@ -1357,7 +1361,7 @@ const RoleDashboard: React.FC = () => {
                                                     </tr>
                                                     {isExpanded && (
                                                         <tr>
-                                                            <td colSpan={8} style={{ backgroundColor: '#f7fafc', padding: '1.25rem' }}>
+                                                            <td colSpan={9} style={{ backgroundColor: '#f7fafc', padding: '1.25rem' }}>
                                                                 <div style={{
                                                                     display: 'grid',
                                                                     gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
@@ -1507,7 +1511,10 @@ const RoleDashboard: React.FC = () => {
                                                 ₹{revenueData.classMatrix.reduce((sum: number, c: any) => sum + (c.discountGiven || 0), 0).toLocaleString('en-IN')}
                                             </td>
                                             <td style={{ padding: '1.1rem 0.5rem', textAlign: 'right', color: '#c53030', fontWeight: '800' }}>
-                                                ₹{revenueData.classMatrix.reduce((sum: number, c: any) => sum + (c.dueTillNow || 0), 0).toLocaleString('en-IN')}
+                                                ₹{Math.round(revenueData.classMatrix.reduce((sum: number, c: any) => sum + (c.dueBreakdown?.monthly || 0) + (c.dueBreakdown?.transport || 0), 0)).toLocaleString('en-IN')}
+                                            </td>
+                                            <td style={{ padding: '1.1rem 0.5rem', textAlign: 'right', color: '#c53030', fontWeight: '800' }}>
+                                                ₹{Math.round(revenueData.classMatrix.reduce((sum: number, c: any) => sum + (c.dueTillNow || 0), 0)).toLocaleString('en-IN')}
                                             </td>
                                             <td style={{ padding: '1.1rem 0.5rem', textAlign: 'right', color: '#e53e3e', fontWeight: '800' }}>
                                                 ₹{revenueData.classMatrix.reduce((sum: number, c: any) => sum + (c.outstanding || 0), 0).toLocaleString('en-IN')}
